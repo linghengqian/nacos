@@ -351,6 +351,7 @@ jobs:
               echo "Refusing to stop PID ${SERVER_PID}: it is not the expected Nacos process" >&2
               exit 1
             fi
+            echo "Resident set of the Native Server after the suites: $(ps -o rss= -p "$SERVER_PID" | awk '{ printf "%d MiB", $1 / 1024 }')"
             kill "$SERVER_PID"
             for ATTEMPT in $(seq 1 240); do
               if ! kill -0 "$SERVER_PID" 2>/dev/null; then
