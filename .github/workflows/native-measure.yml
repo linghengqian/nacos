@@ -1,5 +1,5 @@
 # CI only, fork: measures the Native build of the first-PR configuration (H2, standalone, merged, default
-# metadata, the ARD adaptor on) for several builder heaps and parallelism values. A limit emulates the
+# metadata, the ARD adaptor and the MCP registry on) for several builder heaps and parallelism values. A limit emulates the
 # self-hosted nacos-ci runners (4 CPUs, 7526 MB), where the build runs in a cgroup that the kernel kills
 # when it needs more.
 
@@ -53,6 +53,7 @@ jobs:
           cat > "$RUNNER_TEMP/native-build.properties" <<'EOF'
           spring.sql.init.platform=h2
           nacos.ai.ard.enabled=true
+          nacos.ai.mcp.registry.enabled=true
           EOF
 
           {
@@ -78,7 +79,6 @@ jobs:
             if sudo mkdir -p "$CGROUP" \
               && echo "$LIMIT" | sudo tee "$CGROUP/memory.max" > /dev/null \
               && echo 0 | sudo tee "$CGROUP/memory.swap.max" > /dev/null \
-              && echo 1 | sudo tee "$CGROUP/memory.oom.group" > /dev/null \
               && echo $$ | sudo tee "$CGROUP/cgroup.procs" > /dev/null; then
               LIMITED="$LIMIT"
               echo "The build runs in $CGROUP with memory.max=$(cat "$CGROUP/memory.max")" | tee -a "$OUT/environment.txt"
