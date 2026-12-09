@@ -422,8 +422,51 @@ opt-in, release rejection for skipped/dry builds, and launcher argument handling
 that the ordinary JVM server JAR and classes are not contaminated by generated AOT/build tools.
 Logs are retained in the printed temporary directory; `--work-dir` selects a fresh directory.
 
-These build integration tests do not establish database or Native runtime compatibility. Validate
-the packaged executable separately with the HTTP/SDK suites and persistence restarts below.
+These build integration tests do not establish database or Native runtime compatibility. The
+[Native integration tests](#native-integration-tests) run the HTTP/SDK suites against the packaged
+executable. Persistence restarts are validated separately, as described below.
+
+## Native integration tests
+
+`.github/workflows/native-it.yml` builds the Server as a Native executable and runs the OpenAPI, Java SDK
+and Maintainer SDK integration suites of `.github/workflows/it-new.yml` against it. It runs on every pull
+request to `develop` and on demand. It answers the two questions that a Native build can get wrong without
+a compile error: does the executable start, and do the suites that pass on the JVM Server pass on it. A
+missing registration shows up as a failing suite, so a change of a dependency, a plugin or the metadata
+is checked without a manual Native build.
+
+The job builds one configuration: `-Pnative,release-native,!dev`, standalone, merged deployment, embedded
+H2, the ARD adaptor and the MCP registry on, and the bundled metadata as it is. It extracts the archive,
+applies the packaged-configuration changes of `it-new.yml` (authentication secrets, the ARD catalog URL,
+anonymous AI access, RAD capacities, shorter reconciliation intervals), and repeats the structural choices
+of the build, which the Server checks at startup. It starts the executable with
+`bin/startup-native.sh -m standalone` and waits for the console liveness, the ARD catalog on port 9080 and
+the MCP lifecycle marker in the log, as `it-new.yml` does. Then it runs `AuthScopeGuardITCase`, the OpenAPI
+suite, the Java SDK suite, the Maintainer SDK suite and `AuthScopeGuardITCase` again, each as a step of its
+own, so a failing suite fails the job.
+
+Where it differs from `it-new.yml`:
+
+- The Server is the executable of the archive, on embedded H2, and the whole job runs on GraalVM
+  Community 25.2, the toolchain of this document. The Logback configuration of a Native executable is
+  fixed at build time and writes to `${user.home}/nacos/logs`, so the job passes
+  `-Dnacos.logs.path=<home>/logs` in `NACOS_NATIVE_OPTS`. The readiness checks and the uploaded logs read
+  that directory.
+- The `native` profile selects neither the AI importer plugin nor the LDAP and OIDC auth plugins, so the
+  OpenAPI scenarios that need them are disabled with `-Dnacos.test.plugin.ai-importer.enabled=false`,
+  `-Dnacos.test.plugin.ldap-auth.enabled=false` and `-Dnacos.test.plugin.oidc-auth.enabled=false`. Without
+  these properties, which is the case in `it-new.yml`, every scenario runs. The convention is in the
+  [API integration test spec](../specs/en/testing/api-integration-test-spec.md#52-plugin-dependent-scenarios).
+  Nothing else is excluded and no failure is tolerated: a failing test is a defect of the Native build or
+  of the test. When a plugin joins the `native` profile, remove its property from the workflow, so that
+  its scenarios run.
+- The Jackson 3 variants of the SDK suites, which only change the JSON adapter of the client, and the check
+  that turns client authentication off and on in the running Server are not repeated.
+
+What the job does not check: the Istio adaptor, the Kubernetes sync, the DNS adaptor, Oracle, MySQL and
+PostgreSQL, a cluster, a restart of the Server on its data (so the snapshot paths described under
+[What it covers](#what-it-covers) are not reached), a build with `--exact-reachability-metadata`, and
+platforms other than Linux x86_64.
 
 ## Generate and run JVM AOT
 

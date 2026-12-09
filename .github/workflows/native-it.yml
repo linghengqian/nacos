@@ -218,7 +218,10 @@ jobs:
           bash test/scripts/auth-it-identity.sh bootstrap
           bash test/scripts/auth-it-identity.sh prepare
 
+      # The suites run one after another and none of them stops the others, so a run reports every failing
+      # suite. Each of them starts by checking that the Server is still alive. The job fails if any step does.
       - name: Run Initial Auth Scope Guard
+        id: initial-guard
         run: |
           mvn -B -pl test/openapi-test clean verify -Pintegration-test \
             -DskipTests=false -Dit.test=AuthScopeGuardITCase \
@@ -229,7 +232,11 @@ jobs:
             -Dnacos.test.auth.no-permission.username="$NACOS_TEST_AUTH_NO_PERMISSION_USERNAME"
 
       - name: Run Auth-enabled OpenAPI Integration Tests
+        if: ${{ !cancelled() && steps.initial-guard.outcome == 'success' }}
         run: |
+          # Fail at once, with a clear message, when an earlier suite has taken the Server down.
+          curl --silent --fail --max-time 10 http://127.0.0.1:8080/v3/console/health/liveness > /dev/null \
+            || { echo "The Native Server is not alive" >&2; exit 1; }
           mvn -B -pl test/openapi-test clean verify -Pintegration-test \
             -DskipTests=false \
             -Dnacos.test.auth.enabled=true \
@@ -243,12 +250,13 @@ jobs:
             -Dnacos.agent.it.server.watch.capacity="$RAD_SERVER_WATCH_CAPACITY" \
             -Dnacos.agent.it.server.http.watch.waiter.capacity="$RAD_SERVER_HTTP_WATCH_WAITER_CAPACITY" \
             $NATIVE_IT_PLUGIN_OPTIONS
-          mkdir -p "$RUNNER_TEMP/nacos-it-reports/openapi"
-          cp -R test/openapi-test/target/failsafe-reports/. \
-            "$RUNNER_TEMP/nacos-it-reports/openapi/"
 
       - name: Run Java SDK Integration Tests
+        if: ${{ !cancelled() && steps.initial-guard.outcome == 'success' }}
         run: |
+          # Fail at once, with a clear message, when an earlier suite has taken the Server down.
+          curl --silent --fail --max-time 10 http://127.0.0.1:8080/v3/console/health/liveness > /dev/null \
+            || { echo "The Native Server is not alive" >&2; exit 1; }
           mvn -B -pl test/java-sdk-test clean verify -Pjava-sdk-integration-test \
             -DskipTests=false \
             -Dnacos.test.auth.enabled=true \
@@ -261,12 +269,13 @@ jobs:
             -Dnacos.agent.it.server.watch.capacity="$RAD_SERVER_WATCH_CAPACITY" \
             -Dnacos.agent.it.client.publication.capacity="$RAD_CLIENT_PUBLICATION_CAPACITY" \
             -Dnacos.agent.it.client.subscription.capacity="$RAD_CLIENT_SUBSCRIPTION_CAPACITY"
-          mkdir -p "$RUNNER_TEMP/nacos-it-reports/java-sdk"
-          cp -R test/java-sdk-test/target/failsafe-reports/. \
-            "$RUNNER_TEMP/nacos-it-reports/java-sdk/"
 
       - name: Run Maintainer SDK Integration Tests
+        if: ${{ !cancelled() && steps.initial-guard.outcome == 'success' }}
         run: |
+          # Fail at once, with a clear message, when an earlier suite has taken the Server down.
+          curl --silent --fail --max-time 10 http://127.0.0.1:8080/v3/console/health/liveness > /dev/null \
+            || { echo "The Native Server is not alive" >&2; exit 1; }
           mvn -B -pl test/maintainer-sdk-test clean verify \
             -Pmaintainer-sdk-integration-test \
             -DskipTests=false \
@@ -275,12 +284,13 @@ jobs:
             -Dnacos.test.auth.client.username="$NACOS_TEST_AUTH_CLIENT_USERNAME" \
             -Dnacos.test.auth.readonly.username="$NACOS_TEST_AUTH_READONLY_USERNAME" \
             -Dnacos.test.auth.no-permission.username="$NACOS_TEST_AUTH_NO_PERMISSION_USERNAME"
-          mkdir -p "$RUNNER_TEMP/nacos-it-reports/maintainer-sdk"
-          cp -R test/maintainer-sdk-test/target/failsafe-reports/. \
-            "$RUNNER_TEMP/nacos-it-reports/maintainer-sdk/"
 
       - name: Run Final Auth Scope Guard
+        if: ${{ !cancelled() && steps.initial-guard.outcome == 'success' }}
         run: |
+          # Fail at once, with a clear message, when an earlier suite has taken the Server down.
+          curl --silent --fail --max-time 10 http://127.0.0.1:8080/v3/console/health/liveness > /dev/null \
+            || { echo "The Native Server is not alive" >&2; exit 1; }
           mvn -B -pl test/openapi-test verify -Pintegration-test \
             -DskipTests=false -Dit.test=AuthScopeGuardITCase \
             -Dnacos.test.auth.enabled=true \
@@ -309,10 +319,6 @@ jobs:
                   \( -name '*.log' -o -name '*.out' -o -name '*.txt' \) \
                   -exec sed -i "s|$VALUE|[REDACTED]|g" {} +
               fi
-              if [ -d "$RUNNER_TEMP/nacos-it-reports" ]; then
-                find "$RUNNER_TEMP/nacos-it-reports" -type f \
-                  -exec sed -i "s|$VALUE|[REDACTED]|g" {} +
-              fi
             fi
           done
 
@@ -325,7 +331,6 @@ jobs:
             test/*/target/failsafe-reports/
             test/*/target/surefire-reports/
             ${{ runner.temp }}/native-server/nacos/logs/
-            ${{ runner.temp }}/nacos-it-reports/
             ${{ runner.temp }}/nacos-it-config-summary.txt
             bootstrap/target/native/aot-manifest.properties
             bootstrap/target/native/classpath.args
