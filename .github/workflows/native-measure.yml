@@ -25,7 +25,6 @@ jobs:
           # remembered sets, so it may need less memory next to the same heap.
           - { heap: 6g, parallelism: 2, limit: '', maven_opts: '', gc: serial }
           - { heap: 6g, parallelism: 2, limit: 7G, maven_opts: '-Xmx768m', gc: serial }
-          - { heap: 6g, parallelism: 2, limit: 7G, maven_opts: '-Xmx768m', gc: g1 }
           - { heap: 5g, parallelism: 2, limit: '', maven_opts: '', gc: serial }
     env:
       HEAP: ${{ matrix.heap }}
@@ -76,8 +75,9 @@ jobs:
           # The builder arguments of the build, with the GC of the measurement.
           ARGS=bootstrap/src/test/resources/aot/native-image.args
           if [ "$GC" = serial ]; then
-            sed -i -e '/^-J-XX:-UseParallelGC$/d' -e '/^-J-XX:+UseG1GC$/d' \
-              -e '/^-J-XX:ParallelGCThreads=2$/d' -e '/^-J-XX:ConcGCThreads=1$/d' "$ARGS"
+            # -J-XX:-UseParallelGC stays: it turns off the default of the native-image driver.
+            sed -i -e '/^-J-XX:+UseG1GC$/d' -e '/^-J-XX:ParallelGCThreads=2$/d' \
+              -e '/^-J-XX:ConcGCThreads=1$/d' "$ARGS"
             echo '-J-XX:+UseSerialGC' >> "$ARGS"
           fi
           grep -n -- '-J-XX' "$ARGS" | tee -a "$OUT/environment.txt"
