@@ -14,30 +14,25 @@ permissions:
 
 jobs:
   measure:
-    name: build ${{ matrix.heap }} p${{ matrix.parallelism }} limit ${{ matrix.limit || 'none' }}${{ matrix.maven_opts && ' maven small' || '' }}
+    name: build ${{ matrix.heap }} p${{ matrix.parallelism }} limit ${{ matrix.limit || 'none' }}${{ matrix.maven_opts && ' maven small' || '' }} gc ${{ matrix.gc }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Without a limit: the smallest builder heap that completes, and what parallelism costs.
-          - { heap: 10g, parallelism: 4, limit: '', maven_opts: '' }
-          - { heap: 8g, parallelism: 2, limit: '', maven_opts: '' }
-          - { heap: 8g, parallelism: 1, limit: '', maven_opts: '' }
-          - { heap: 6g, parallelism: 2, limit: '', maven_opts: '' }
-          - { heap: 5g, parallelism: 2, limit: '', maven_opts: '' }
-          - { heap: 4608m, parallelism: 2, limit: '', maven_opts: '' }
-          - { heap: 4608m, parallelism: 1, limit: '', maven_opts: '' }
-          # In the memory of a nacos-ci runner (7526 MB), with the Maven JVM kept small.
-          - { heap: 5g, parallelism: 2, limit: 7G, maven_opts: '-Xmx768m' }
-          - { heap: 5g, parallelism: 1, limit: 7G, maven_opts: '-Xmx768m' }
-          - { heap: 4608m, parallelism: 1, limit: 7G, maven_opts: '-Xmx768m' }
+          # The builder runs G1 (bootstrap/src/test/resources/aot/native-image.args). Serial GC has no
+          # remembered sets, so it may need less memory next to the same heap.
+          - { heap: 6g, parallelism: 2, limit: '', maven_opts: '', gc: serial }
+          - { heap: 6g, parallelism: 2, limit: 7G, maven_opts: '-Xmx768m', gc: serial }
+          - { heap: 6g, parallelism: 2, limit: 7G, maven_opts: '-Xmx768m', gc: g1 }
+          - { heap: 5g, parallelism: 2, limit: '', maven_opts: '', gc: serial }
     env:
       HEAP: ${{ matrix.heap }}
       PARALLELISM: ${{ matrix.parallelism }}
       LIMIT: ${{ matrix.limit }}
       MAVEN_OPTS: ${{ matrix.maven_opts }}
+      GC: ${{ matrix.gc }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -62,7 +57,7 @@ jobs:
           EOF
 
           {
-            echo "heap=$HEAP parallelism=$PARALLELISM limit=${LIMIT:-none} maven_opts=${MAVEN_OPTS:-default}"
+            echo "heap=$HEAP parallelism=$PARALLELISM limit=${LIMIT:-none} maven_opts=${MAVEN_OPTS:-default} gc=${GC}"
             echo "cpus=$(nproc)"
             free -m | sed -n 1,2p
             echo "sha=$(git rev-parse HEAD)"
@@ -77,6 +72,15 @@ jobs:
             done
           ) &
           SAMPLER=$!
+
+          # The builder arguments of the build, with the GC of the measurement.
+          ARGS=bootstrap/src/test/resources/aot/native-image.args
+          if [ "$GC" = serial ]; then
+            sed -i -e '/^-J-XX:-UseParallelGC$/d' -e '/^-J-XX:+UseG1GC$/d' \
+              -e '/^-J-XX:ParallelGCThreads=2$/d' -e '/^-J-XX:ConcGCThreads=1$/d' "$ARGS"
+            echo '-J-XX:+UseSerialGC' >> "$ARGS"
+          fi
+          grep -n -- '-J-XX' "$ARGS" | tee -a "$OUT/environment.txt"
 
           LIMITED=none
           if [ -n "$LIMIT" ]; then
@@ -136,6 +140,6 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: measure-${{ matrix.heap }}-p${{ matrix.parallelism }}-${{ matrix.limit || 'none' }}${{ matrix.maven_opts && '-maven-small' || '' }}
+          name: measure-${{ matrix.heap }}-p${{ matrix.parallelism }}-${{ matrix.limit || 'none' }}${{ matrix.maven_opts && '-maven-small' || '' }}-${{ matrix.gc }}
           path: ${{ runner.temp }}/measure
           if-no-files-found: warn
