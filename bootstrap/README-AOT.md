@@ -468,6 +468,35 @@ PostgreSQL, a cluster, a restart of the Server on its data (so the snapshot path
 [What it covers](#what-it-covers) are not reached), a build with `--exact-reachability-metadata`, and
 platforms other than Linux x86_64.
 
+### Time and memory
+
+The job takes about 30 minutes on a GitHub-hosted `ubuntu-latest` runner (4 CPUs, 16 GB, GraalVM Community
+25.2.4): 1 minute for the JVM artifacts of the test modules, 6 minutes for the Native build, and 23 minutes
+for the suites (OpenAPI 10, Java SDK 12, Maintainer SDK 1). The Native compiler is the part that needs
+memory. It was measured for the configuration of the job (quick build `-Ob`, G1, the bundled metadata), on
+the same commit, with only `nacos.native.build.heap` and `nacos.native.build.parallelism` changed:
+
+| Builder heap | Parallelism | `native-image` | Peak RSS of the builder | Used on the machine at most | Result |
+| --- | --- | --- | --- | --- | --- |
+| 10g | 4 | 5 min 15 s | 11.65 GiB | 14.2 GiB | built |
+| 8g (default) | 2 | 7 min 15 s | 9.50 GiB | 11.9 GiB | built |
+| 8g | 1 | 7 min 10 s | 9.55 GiB | 12.0 GiB | built |
+| 6g | 2 | 4 min 56 s | 7.51 GiB | 10.2 GiB | built |
+| 5g | 2 | | | | `OutOfMemoryError: Java heap space` in the builder |
+| 4.5g | 1, 2 | | | | same |
+| 4g | 1 | | | | same |
+
+- The heap decides the memory: the builder needs about 1.5 GiB more than its heap, and the Maven JVM and
+  the system come on top. The smallest heap that completes is 6g, so a build needs a machine with 10 GB or
+  more. It does not fit a runner with 8 GB, and a limit of 7 GiB for the build (a cgroup, with the Maven
+  heap at 768 MB) ended in the same `OutOfMemoryError` for 5g and 6g.
+- The parallelism changes neither the memory nor the time that can be told from the variation between runs:
+  the default configuration took 5 min 47 s in one run and 7 min 15 s in another.
+- The default (8g, parallelism 2) is what the job uses. The 2 GB between it and the smallest heap are
+  headroom for the metadata and the dependencies to grow before the builder fails with the error above. When
+  it does, raise `nacos.native.build.heap`.
+- The Server itself is small: it runs with `-Xmx1g`.
+
 ## Generate and run JVM AOT
 
 Use JDK 17+ and Maven from the repository root. The generator is a **test utility**, compiled into
@@ -613,7 +642,7 @@ The opt-in Maven packaging does not establish full API, plugin or platform certi
 | Oracle GraalVM 25.0.4 Native Server / MySQL or PostgreSQL | Selected standalone All-mode paths passed |
 | Oracle GraalVM 25.0.4 Native Server / embedded Derby without runtime class loading | Image compiles, but SQL execution fails |
 | GraalVM CE 25.4.4.1.1 Native Server / Derby with experimental runtime class loading | Selected standalone paths passed; experimental, not a stable compatibility promise |
-| Native Server / embedded H2, standalone | Measured before H2 joined the default `native` profile: smoke and restart checks pass, including the configuration and its history after a restart on the same data directory. Remaining integration failures need components that the Native profile does not select |
+| Native Server / embedded H2, standalone | The OpenAPI, Java SDK and Maintainer SDK suites pass on every pull request ([Native integration tests](#native-integration-tests)), except the scenarios that need components that the Native profile does not select. A restart on the same data directory was measured before H2 joined the default `native` profile: the configuration and its history were read back |
 | Native Console / ordinary JVM Server with Derby | Selected paths passed; Derby runs in the JVM Server |
 | Native Server / Oracle Database | Outside the scope, see [Oracle is outside the scope](#oracle-is-outside-the-scope) |
 
