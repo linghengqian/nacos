@@ -1,0 +1,135 @@
+# CI only, fork: measures the Native build of the first-PR configuration (H2, standalone, merged, default
+# metadata, the ARD adaptor on) for several builder heaps and parallelism values. A limit emulates the
+# self-hosted nacos-ci runners (4 CPUs, 7526 MB), where the build runs in a cgroup that the kernel kills
+# when it needs more.
+
+name: Native Build Measurement
+
+on:
+  push:
+    branches: [ 'native-measure/**' ]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: build ${{ matrix.heap }} p${{ matrix.parallelism }} limit ${{ matrix.limit || 'none' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { heap: 10g, parallelism: 4, limit: '' }
+          - { heap: 8g, parallelism: 2, limit: '' }
+          - { heap: 8g, parallelism: 2, limit: 7G }
+          - { heap: 6g, parallelism: 2, limit: 7G }
+          - { heap: 5g, parallelism: 2, limit: 7G }
+          - { heap: 5g, parallelism: 1, limit: 7G }
+          - { heap: 4g, parallelism: 2, limit: 7G }
+          - { heap: 4g, parallelism: 1, limit: 7G }
+    env:
+      HEAP: ${{ matrix.heap }}
+      PARALLELISM: ${{ matrix.parallelism }}
+      LIMIT: ${{ matrix.limit }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up GraalVM Community 25.2
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        with:
+          version: '25.2'
+          java-version: '25'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Build the Native distribution under measurement
+        run: |
+          OUT="$RUNNER_TEMP/measure"
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/native-build.properties" <<'EOF'
+          spring.sql.init.platform=h2
+          nacos.ai.ard.enabled=true
+          EOF
+
+          {
+            echo "heap=$HEAP parallelism=$PARALLELISM limit=${LIMIT:-none}"
+            echo "cpus=$(nproc)"
+            free -m | sed -n 1,2p
+            echo "sha=$(git rev-parse HEAD)"
+          } > "$OUT/environment.txt"
+
+          # Memory in use of the whole machine, and the largest process, every 2 seconds.
+          (
+            while true; do
+              printf '%s %s %s\n' "$(date +%s)" "$(free -m | awk '/^Mem:/ {print $3}')" \
+                "$(ps -eo rss= --sort=-rss | head -n 1 | tr -d ' ')" >> "$OUT/samples.txt"
+              sleep 2
+            done
+          ) &
+          SAMPLER=$!
+
+          LIMITED=none
+          if [ -n "$LIMIT" ]; then
+            CGROUP=/sys/fs/cgroup/nacos-measure
+            if sudo mkdir -p "$CGROUP" \
+              && echo "$LIMIT" | sudo tee "$CGROUP/memory.max" > /dev/null \
+              && echo 0 | sudo tee "$CGROUP/memory.swap.max" > /dev/null \
+              && echo 1 | sudo tee "$CGROUP/memory.oom.group" > /dev/null \
+              && echo $$ | sudo tee "$CGROUP/cgroup.procs" > /dev/null; then
+              LIMITED="$LIMIT"
+              echo "The build runs in $CGROUP with memory.max=$(cat "$CGROUP/memory.max")" | tee -a "$OUT/environment.txt"
+            else
+              echo "The cgroup limit could not be set" | tee -a "$OUT/environment.txt"
+            fi
+          fi
+
+          START=$(date +%s)
+          set +e
+          mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package \
+            -Dmaven.test.skip=true -Drat.skip=true \
+            -Dnacos.native.config="$RUNNER_TEMP/native-build.properties" \
+            -Dnacos.native.standalone=true \
+            -Dnacos.native.build.heap="$HEAP" \
+            -Dnacos.native.build.parallelism="$PARALLELISM" > "$OUT/build.log" 2>&1
+          STATUS=$?
+          set -e
+          END=$(date +%s)
+          kill "$SAMPLER" 2>/dev/null || true
+          if [ "$LIMITED" != none ]; then
+            echo "oom events: $(grep -E 'oom_kill|oom ' "/sys/fs/cgroup/nacos-measure/memory.events" | tr '\n' ' ')" >> "$OUT/environment.txt"
+            echo "memory.peak: $(cat /sys/fs/cgroup/nacos-measure/memory.peak 2>/dev/null || echo unknown)" >> "$OUT/environment.txt"
+            echo $$ | sudo tee /sys/fs/cgroup/cgroup.procs > /dev/null || true
+          fi
+
+          MAX_USED=$(awk 'BEGIN { m = 0 } $2 > m { m = $2 } END { print m }' "$OUT/samples.txt")
+          MAX_PROCESS=$(awk 'BEGIN { m = 0 } $3 > m { m = $3 } END { print int(m / 1024) }' "$OUT/samples.txt")
+          FINISHED=$(grep -E "Finished generating" "$OUT/build.log" | sed -E 's/^.*Finished generating/Finished generating/' | head -n 1)
+          PEAK=$(grep -o -E 'Peak RSS: [0-9.]+[A-Za-z]+' "$OUT/build.log" | tail -n 1)
+          {
+            echo "status=$STATUS"
+            echo "wall_seconds=$((END - START))"
+            echo "native_image: ${FINISHED:-none}"
+            echo "native_image_${PEAK:-Peak RSS: none}"
+            echo "max_used_mib_whole_machine=$MAX_USED"
+            echo "max_rss_mib_largest_process=$MAX_PROCESS"
+          } | tee -a "$OUT/result.txt"
+          {
+            echo "### heap $HEAP, parallelism $PARALLELISM, limit ${LIMIT:-none}"
+            echo '```'
+            cat "$OUT/environment.txt" "$OUT/result.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 40 "$OUT/build.log"
+          exit 0
+
+      - name: Upload the measurement
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: measure-${{ matrix.heap }}-p${{ matrix.parallelism }}-${{ matrix.limit || 'none' }}
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: warn
