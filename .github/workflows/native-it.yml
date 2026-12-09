@@ -56,16 +56,18 @@ jobs:
       # the shaded client that only release-nacos produces.
       - name: Install JVM Artifacts Of The Test Modules
         run: |
-          mvn -B -T 2 -Prelease-nacos install -Dmaven.test.skip=true -Drat.skip=true \
+          mvn -B -T 2 '-Prelease-nacos,!dev' install -Dmaven.test.skip=true -Drat.skip=true \
             -pl test/openapi-test,test/java-sdk-test,test/maintainer-sdk-test -am
 
       # The structural choices of a Native build (datasource, AI registries) are fixed at build time and
-      # checked when the Server starts, so the runtime configuration below repeats them.
+      # checked when the Server starts, so the runtime configuration below repeats them. it-new.yml
+      # enables the ARD adaptor and the MCP registry; the OpenAPI suite calls both on port 9080.
       - name: Build Native Distribution
         run: |
           cat > "$RUNNER_TEMP/native-build.properties" <<'EOF'
           spring.sql.init.platform=h2
           nacos.ai.ard.enabled=true
+          nacos.ai.mcp.registry.enabled=true
           EOF
           mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package \
             -Dmaven.test.skip=true -Drat.skip=true \
@@ -135,6 +137,7 @@ jobs:
           sed "s|^nacos.core.auth.server.identity.key=.*|nacos.core.auth.server.identity.key=${NACOS_TEST_AUTH_SERVER_IDENTITY_KEY}|" "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
           sed "s|^nacos.core.auth.server.identity.value=.*|nacos.core.auth.server.identity.value=${NACOS_TEST_AUTH_SERVER_IDENTITY_VALUE}|" "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
           sed 's|^nacos.ai.ard.enabled=.*|nacos.ai.ard.enabled=true|' "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
+          sed 's|^#nacos.ai.mcp.registry.enabled=.*|nacos.ai.mcp.registry.enabled=true|' "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
           sed 's|^#nacos.ai.ard.catalog.base-url=.*|nacos.ai.ard.catalog.base-url=http://127.0.0.1:9080|' "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
           sed 's|^#nacos.plugin.auth.nacos.anonymous.ai.enabled=.*|nacos.plugin.auth.nacos.anonymous.ai.enabled=true|' "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
           sed -E "s|^#?nacos.ai.rad.capacity.publication.max-publications-per-client=.*|nacos.ai.rad.capacity.publication.max-publications-per-client=${RAD_SERVER_PUBLICATION_CAPACITY}|" "$PROP_FILE" > "${PROP_FILE}.tmp" && mv "${PROP_FILE}.tmp" "$PROP_FILE"
@@ -146,6 +149,15 @@ jobs:
             # The datasource is a structural choice of the build.
             echo "spring.sql.init.platform=h2"
           } >> "$PROP_FILE"
+
+          # The Server rejects a configuration whose structural choices differ from the build, so a
+          # sed that matched nothing must stop here with a clear message.
+          for SWITCH in nacos.ai.ard.enabled nacos.ai.mcp.registry.enabled; do
+            if ! grep -Fxq "${SWITCH}=true" "$PROP_FILE"; then
+              echo "${SWITCH}=true is missing from the runtime configuration" >&2
+              exit 1
+            fi
+          done
 
           {
             grep -E '^nacos\.core\.auth\.(enabled|admin\.enabled|console\.enabled)=' "$PROP_FILE"
